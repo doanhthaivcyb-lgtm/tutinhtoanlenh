@@ -1,0 +1,750 @@
+//+------------------------------------------------------------------+
+//| TuTinhToanLenh.mq5                                               |
+//| Panel tinh so lenh theo gioi han lo va dat lenh cho tren MT5     |
+//|                                                                    |
+//| Cach dung: copy file vao MQL5/Experts, bien dich trong MetaEditor,|
+//| gan EA len chart XAUUSD, bat Algo Trading. Moi thong so giao dich|
+//| sua truc tiep tren panel, khong can vao Input.                    |
+//|                                                                    |
+//| Nguyen tac tinh: sinh cac gia ung vien trong vung [gia thap,      |
+//| gia cao] theo buoc gia, tinh lo tung gia neu cham SL, sap xep     |
+//| theo lo tang dan, lay lan luot cho den khi tong lo vua gioi han.  |
+//| Vi du: SELL 3781-3771, SL 3787, lot 0.1, gioi han 1000 USD       |
+//| -> 9 lenh: 3781..3773, lo du kien 900 USD. Lot 0.3 -> 4 lenh.    |
+//|                                                                    |
+//| CHUA BIEN DICH / CHUA TEST TREN MT5 THAT. Chi test tren DEMO      |
+//| truoc khi dung tien that. Xem README.md.                           |
+//+------------------------------------------------------------------+
+#property copyright "TuTinhToanLenh"
+#property version   "1.00"
+#property description "Panel tinh so lenh theo gioi han lo, dat lenh cho tren MT5"
+
+#include <Trade\Trade.mqh>
+
+//--- Chi cac thong so ky thuat moi nam trong Input. Thong so giao dich nam tren panel.
+input long   InpMagic      = 20261207; // Magic number rieng cua tool
+input int    InpPanelX     = 12;       // Panel: cach le trai (pixel)
+input int    InpPanelY     = 25;       // Panel: cach le tren (pixel)
+input color  InpPanelColor = C'30,34,48'; // Mau nen panel
+
+CTrade trade;
+
+//--- Trang thai giao dich (sua tren panel, khong sua trong Input)
+int    g_dir       = -1;      // -1 = SELL, +1 = BUY. Mac dinh SELL theo vi du.
+double g_priceHigh = 3781.0;  // Gia cao nhat trong vung
+double g_priceLow  = 3771.0;  // Gia thap nhat trong vung
+double g_step      = 1.0;     // Buoc gia giua cac lenh
+double g_lot       = 0.10;    // Lot co dinh moi lenh
+double g_sl        = 3787.0;  // SL chung
+double g_tp        = 0.0;     // TP chung (0 = khong dung TP)
+bool   g_tpOn      = false;   // Bat/tat TP
+double g_maxLoss   = 1000.0;  // Gioi han lo toi da (USD)
+
+//--- Ket qua tinh toan
+double g_calcPrices[];
+int    g_calcCount    = 0;
+double g_calcLoss     = 0.0;
+double g_calcAvg      = 0.0;
+double g_calcTotalLot = 0.0;
+string g_status       = "Chua tinh.";
+
+//--- Ten doi tuong tren chart
+const string PFX = "TTL_";
+const string O_BG       = "TTL_BG";
+const string O_TITLE    = "TTL_TITLE";
+const string O_BTN_BUY  = "TTL_BTN_BUY";
+const string O_BTN_SELL = "TTL_BTN_SELL";
+const string O_EDT_HIGH = "TTL_EDT_HIGH";
+const string O_EDT_LOW  = "TTL_EDT_LOW";
+const string O_EDT_STEP = "TTL_EDT_STEP";
+const string O_EDT_LOT  = "TTL_EDT_LOT";
+const string O_EDT_SL   = "TTL_EDT_SL";
+const string O_EDT_TP   = "TTL_EDT_TP";
+const string O_EDT_MAX  = "TTL_EDT_MAX";
+const string O_BTN_LOTM = "TTL_BTN_LOTM";
+const string O_BTN_LOTP = "TTL_BTN_LOTP";
+const string O_BTN_SLM  = "TTL_BTN_SLM";
+const string O_BTN_SLP  = "TTL_BTN_SLP";
+const string O_BTN_TP   = "TTL_BTN_TP";
+const string O_BTN_CALC = "TTL_BTN_CALC";
+const string O_BTN_PLACE= "TTL_BTN_PLACE";
+const string O_BTN_CANCEL="TTL_BTN_CANCEL";
+const string O_BTN_CLOSE= "TTL_BTN_CLOSE";
+const string O_BTN_P1   = "TTL_BTN_P1";
+const string O_BTN_P2   = "TTL_BTN_P2";
+const string O_LBL_INFO1= "TTL_LBL_INFO1";
+const string O_LBL_INFO2= "TTL_LBL_INFO2";
+const string O_LBL_PREV = "TTL_LBL_PREV";
+const string O_LBL_STAT = "TTL_LBL_STAT";
+const string O_LBL_LIVE = "TTL_LBL_LIVE";
+const string O_LBL_OPEN = "TTL_LBL_OPEN";
+const string O_LINE_HIGH= "TTL_LINE_HIGH";
+const string O_LINE_LOW = "TTL_LINE_LOW";
+const string O_LINE_SL  = "TTL_LINE_SL";
+const string O_LINE_TP  = "TTL_LINE_TP";
+
+//+------------------------------------------------------------------+
+//| Tien ich                                                         |
+//+------------------------------------------------------------------+
+double NormPrice(double p) { return NormalizeDouble(p, _Digits); }
+
+double NormLot(double lot)
+{
+   double vmin  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double vmax  = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   double vstep = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   if(vmin <= 0)  vmin  = 0.01;
+   if(vmax <= 0)  vmax  = 100.0;
+   if(vstep <= 0) vstep = 0.01;
+   if(lot < vmin) lot = vmin;
+   if(lot > vmax) lot = vmax;
+   lot = MathFloor(lot / vstep + 0.5) * vstep;
+   return NormalizeDouble(lot, 2);
+}
+
+// Lo (USD) cua 1 lenh neu gia cham SL. Dung tick value/size de dung cho nhieu symbol.
+double LossForPrice(double price)
+{
+   double tickSize  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   if(tickSize <= 0) tickSize = _Point;
+   if(tickValue <= 0)
+   {
+      double contract = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_CONTRACT_SIZE);
+      tickValue = contract * tickSize;
+   }
+   if(tickValue <= 0) tickValue = 1.0;
+   return MathAbs(g_sl - price) / tickSize * tickValue * g_lot;
+}
+
+string MoneyStr(double v) { return StringFormat("%.2f", v); }
+
+//+------------------------------------------------------------------+
+//| Tao / cap nhat doi tuong chart                                   |
+//+------------------------------------------------------------------+
+void DeleteAllObjects()
+{
+   for(int i = ObjectsTotal(0, 0, -1) - 1; i >= 0; i--)
+   {
+      string name = ObjectName(0, i, 0, -1);
+      if(StringFind(name, PFX) == 0)
+         ObjectDelete(0, name);
+   }
+}
+
+bool MakeRectLabel(const string name, int x, int y, int w, int h, color bg)
+{
+   if(!ObjectCreate(0, name, OBJ_RECTANGLE_LABEL, 0, 0, 0)) return false;
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, h);
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, name, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, C'70,78,96');
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   return true;
+}
+
+bool MakeLabel(const string name, int x, int y, const string text, color clr, int size = 9)
+{
+   if(!ObjectCreate(0, name, OBJ_LABEL, 0, 0, 0)) return false;
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, size);
+   ObjectSetString(0, name, OBJPROP_FONT, "Arial");
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   return true;
+}
+
+bool MakeEdit(const string name, int x, int y, int w, int h, const string text)
+{
+   if(!ObjectCreate(0, name, OBJ_EDIT, 0, 0, 0)) return false;
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, h);
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clrBlack);
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, clrWhite);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
+   ObjectSetString(0, name, OBJPROP_FONT, "Arial");
+   ObjectSetInteger(0, name, OBJPROP_ALIGN, ALIGN_CENTER);
+   ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, C'120,130,150');
+   return true;
+}
+
+bool MakeButton(const string name, int x, int y, int w, int h, const string text, color bg, color fg)
+{
+   if(!ObjectCreate(0, name, OBJ_BUTTON, 0, 0, 0)) return false;
+   ObjectSetInteger(0, name, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(0, name, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, name, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, name, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, name, OBJPROP_YSIZE, h);
+   ObjectSetString(0, name, OBJPROP_TEXT, text);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, fg);
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, name, OBJPROP_FONTSIZE, 9);
+   ObjectSetString(0, name, OBJPROP_FONT, "Arial");
+   ObjectSetInteger(0, name, OBJPROP_BORDER_COLOR, C'120,130,150');
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, false);
+   return true;
+}
+
+void SetLabelText(const string name, const string text)
+{
+   if(ObjectFind(0, name) >= 0)
+      ObjectSetString(0, name, OBJPROP_TEXT, text);
+}
+
+void SetEditText(const string name, const string text)
+{
+   if(ObjectFind(0, name) >= 0)
+      ObjectSetString(0, name, OBJPROP_TEXT, text);
+}
+
+double GetEditDouble(const string name, double fallback)
+{
+   if(ObjectFind(0, name) < 0) return fallback;
+   string s = ObjectGetString(0, name, OBJPROP_TEXT);
+   double v = StringToDouble(s);
+   if(v == 0 && s != "0" && s != "0.0" && s != "0.00") return fallback;
+   return v;
+}
+
+void SetButtonColor(const string name, color bg, color fg)
+{
+   if(ObjectFind(0, name) < 0) return;
+   ObjectSetInteger(0, name, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, name, OBJPROP_COLOR, fg);
+}
+
+bool MakeHLine(const string name, double price, color clr, int style, int width, const string label)
+{
+   if(ObjectFind(0, name) >= 0)
+   {
+      ObjectSetDouble(0, name, OBJPROP_PRICE, NormPrice(price));
+      return true;
+   }
+   if(!ObjectCreate(0, name, OBJ_HLINE, 0, 0, NormPrice(price))) return false;
+   ObjectSetInteger(0, name, OBJPROP_COLOR, clr);
+   ObjectSetInteger(0, name, OBJPROP_STYLE, style);
+   ObjectSetInteger(0, name, OBJPROP_WIDTH, width);
+   ObjectSetInteger(0, name, OBJPROP_SELECTABLE, true);
+   ObjectSetInteger(0, name, OBJPROP_SELECTED, false);
+   ObjectSetString(0, name, OBJPROP_TEXT, label);
+   return true;
+}
+
+//+------------------------------------------------------------------+
+//| Doc gia tri tu panel ve bien toan cuc                            |
+//+------------------------------------------------------------------+
+void ReadEdits()
+{
+   double hi  = GetEditDouble(O_EDT_HIGH, g_priceHigh);
+   double lo  = GetEditDouble(O_EDT_LOW, g_priceLow);
+   double st  = GetEditDouble(O_EDT_STEP, g_step);
+   double lt  = GetEditDouble(O_EDT_LOT, g_lot);
+   double sl  = GetEditDouble(O_EDT_SL, g_sl);
+   double tp  = GetEditDouble(O_EDT_TP, g_tp);
+   double mx  = GetEditDouble(O_EDT_MAX, g_maxLoss);
+
+   if(hi > 0) g_priceHigh = NormPrice(hi);
+   if(lo > 0) g_priceLow  = NormPrice(lo);
+   if(g_priceLow > g_priceHigh)
+   {
+      double tmp = g_priceLow; g_priceLow = g_priceHigh; g_priceHigh = tmp;
+   }
+   if(st > 0)  g_step = st;
+   if(lt > 0)  g_lot = NormLot(lt);
+   if(sl > 0)  g_sl = NormPrice(sl);
+   if(tp >= 0) g_tp = NormPrice(tp);
+   if(mx > 0)  g_maxLoss = mx;
+}
+
+void RefreshEdits()
+{
+   SetEditText(O_EDT_HIGH, DoubleToString(g_priceHigh, _Digits));
+   SetEditText(O_EDT_LOW,  DoubleToString(g_priceLow, _Digits));
+   SetEditText(O_EDT_STEP, DoubleToString(g_step, 2));
+   SetEditText(O_EDT_LOT,  DoubleToString(g_lot, 2));
+   SetEditText(O_EDT_SL,   DoubleToString(g_sl, _Digits));
+   SetEditText(O_EDT_TP,   DoubleToString(g_tp, _Digits));
+   SetEditText(O_EDT_MAX,  DoubleToString(g_maxLoss, 0));
+   SetButtonColor(O_BTN_BUY,  g_dir > 0 ? C'0,150,80' : C'90,95,110', clrWhite);
+   SetButtonColor(O_BTN_SELL, g_dir < 0 ? C'200,50,50' : C'90,95,110', clrWhite);
+   SetLabelText(O_BTN_TP, g_tpOn ? "TP: BAT" : "TP: TAT");
+}
+
+//+------------------------------------------------------------------+
+//| Duong keo tha tren chart: vung vao lenh, SL, TP                  |
+//+------------------------------------------------------------------+
+void CreateLines()
+{
+   MakeHLine(O_LINE_HIGH, g_priceHigh, clrDodgerBlue, STYLE_DASH, 1, "Gia cao");
+   MakeHLine(O_LINE_LOW,  g_priceLow,  clrDodgerBlue, STYLE_DASH, 1, "Gia thap");
+   MakeHLine(O_LINE_SL,   g_sl,        clrRed,        STYLE_SOLID, 1, "SL");
+   if(g_tpOn && g_tp > 0)
+      MakeHLine(O_LINE_TP, g_tp, clrLimeGreen, STYLE_SOLID, 1, "TP");
+   else if(ObjectFind(0, O_LINE_TP) >= 0)
+      ObjectDelete(0, O_LINE_TP);
+}
+
+void UpdateLines()
+{
+   if(ObjectFind(0, O_LINE_HIGH) >= 0) ObjectSetDouble(0, O_LINE_HIGH, OBJPROP_PRICE, NormPrice(g_priceHigh));
+   if(ObjectFind(0, O_LINE_LOW)  >= 0) ObjectSetDouble(0, O_LINE_LOW,  OBJPROP_PRICE, NormPrice(g_priceLow));
+   if(ObjectFind(0, O_LINE_SL)   >= 0) ObjectSetDouble(0, O_LINE_SL,   OBJPROP_PRICE, NormPrice(g_sl));
+   if(g_tpOn && g_tp > 0)
+   {
+      if(ObjectFind(0, O_LINE_TP) < 0) MakeHLine(O_LINE_TP, g_tp, clrLimeGreen, STYLE_SOLID, 1, "TP");
+      else ObjectSetDouble(0, O_LINE_TP, OBJPROP_PRICE, NormPrice(g_tp));
+   }
+   else if(ObjectFind(0, O_LINE_TP) >= 0)
+      ObjectDelete(0, O_LINE_TP);
+}
+
+double LinePrice(const string name)
+{
+   if(ObjectFind(0, name) < 0) return 0;
+   return ObjectGetDouble(0, name, OBJPROP_PRICE);
+}
+
+//+------------------------------------------------------------------+
+//| Tinh toan: chon gia theo lo tang dan, dung khi vuot gioi han     |
+//+------------------------------------------------------------------+
+void Recalc()
+{
+   g_calcCount = 0;
+   ArrayResize(g_calcPrices, 0);
+   g_calcLoss = 0; g_calcAvg = 0; g_calcTotalLot = 0;
+
+   if(g_step <= 0) { g_status = "Buoc gia phai > 0."; return; }
+   if(g_lot <= 0)  { g_status = "Lot phai > 0."; return; }
+
+   // Kiem tra huong SL
+   if(g_dir < 0 && g_sl <= g_priceHigh)
+   {
+      g_status = "SELL: SL phai > gia cao nhat.";
+      return;
+   }
+   if(g_dir > 0 && g_sl >= g_priceLow)
+   {
+      g_status = "BUY: SL phai < gia thap nhat.";
+      return;
+   }
+   if(g_tpOn && g_tp > 0)
+   {
+      if(g_dir < 0 && g_tp >= g_priceLow)  { g_status = "SELL: TP phai < gia thap nhat."; return; }
+      if(g_dir > 0 && g_tp <= g_priceHigh) { g_status = "BUY: TP phai > gia cao nhat."; return; }
+   }
+
+   int cnt = (int)MathFloor((g_priceHigh - g_priceLow) / g_step + 1e-9) + 1;
+   if(cnt < 1) cnt = 1;
+   if(cnt > 200) cnt = 200;
+
+   double candP[];
+   double candL[];
+   ArrayResize(candP, cnt);
+   ArrayResize(candL, cnt);
+   for(int i = 0; i < cnt; i++)
+   {
+      candP[i] = NormPrice(g_priceLow + i * g_step);
+      candL[i] = LossForPrice(candP[i]);
+   }
+   // Sap xep theo lo tang dan (bubble sort, cnt <= 200)
+   for(int i = 0; i < cnt - 1; i++)
+      for(int j = 0; j < cnt - 1 - i; j++)
+         if(candL[j] > candL[j + 1])
+         {
+            double tp = candP[j]; candP[j] = candP[j + 1]; candP[j + 1] = tp;
+            double tl = candL[j]; candL[j] = candL[j + 1]; candL[j + 1] = tl;
+         }
+
+   double cum = 0, sumP = 0;
+   int kept = 0;
+   ArrayResize(g_calcPrices, cnt);
+   for(int i = 0; i < cnt; i++)
+   {
+      if(cum + candL[i] <= g_maxLoss + 1e-6)
+      {
+         cum += candL[i];
+         sumP += candP[i];
+         g_calcPrices[kept] = candP[i];
+         kept++;
+      }
+      else break; // da sap xep tang dan nen cac gia sau chi lo hon
+   }
+   g_calcCount = kept;
+   ArrayResize(g_calcPrices, kept);
+   g_calcLoss = cum;
+   g_calcAvg = (kept > 0) ? sumP / kept : 0;
+   g_calcTotalLot = kept * g_lot;
+   if(kept == 0)
+      g_status = "Khong co lenh nao vua gioi han lo.";
+   else if(kept < cnt)
+      g_status = "OK. 1 so gia bi loai vi vuot gioi han lo.";
+   else
+      g_status = "OK. Tat ca gia trong vung deu vua gioi han lo.";
+}
+
+void UpdateCalcLabels()
+{
+   SetLabelText(O_LBL_INFO1, StringFormat("So lenh: %d  |  Tong lot: %.2f", g_calcCount, g_calcTotalLot));
+   SetLabelText(O_LBL_INFO2, StringFormat("Lo du kien: %s USD  |  Gia TB: %s",
+                                          MoneyStr(g_calcLoss),
+                                          g_calcCount > 0 ? DoubleToString(g_calcAvg, _Digits) : "-"));
+   string prev = "Gia dat: ";
+   if(g_calcCount == 0) prev += "-";
+   else
+   {
+      for(int i = 0; i < g_calcCount; i++)
+      {
+         if(i > 0) prev += ", ";
+         prev += DoubleToString(g_calcPrices[i], _Digits);
+      }
+   }
+   SetLabelText(O_LBL_PREV, prev);
+   SetLabelText(O_LBL_STAT, g_status);
+}
+
+void RecalcAndRefresh()
+{
+   ReadEdits();
+   Recalc();
+   RefreshEdits();
+   UpdateCalcLabels();
+   UpdateLines();
+   ChartRedraw(0);
+}
+
+//+------------------------------------------------------------------+
+//| Tao panel                                                         |
+//+------------------------------------------------------------------+
+void CreatePanel()
+{
+   int X = InpPanelX, Y = InpPanelY, W = 300;
+   int xL = X + 10, xE = X + 110, wE = 180;
+   int y = Y + 8;
+
+   MakeRectLabel(O_BG, X, Y, W, 478, InpPanelColor);
+   MakeLabel(O_TITLE, xL, y, "TINH TOAN LENH - DAT LENH CHO", clrWhite, 10);
+   y += 26;
+   MakeButton(O_BTN_BUY,  xL, y, 135, 24, "BUY",  C'90,95,110', clrWhite);
+   MakeButton(O_BTN_SELL, xL + 145, y, 135, 24, "SELL", C'200,50,50', clrWhite);
+   y += 30;
+   MakeLabel("TTL_LBL_HIGH", xL, y + 3, "Gia cao:", clrWhite);
+   MakeEdit(O_EDT_HIGH, xE, y, wE, 22, DoubleToString(g_priceHigh, _Digits));
+   y += 26;
+   MakeLabel("TTL_LBL_LOW", xL, y + 3, "Gia thap:", clrWhite);
+   MakeEdit(O_EDT_LOW, xE, y, wE, 22, DoubleToString(g_priceLow, _Digits));
+   y += 26;
+   MakeLabel("TTL_LBL_STEP", xL, y + 3, "Buoc gia:", clrWhite);
+   MakeEdit(O_EDT_STEP, xE, y, wE, 22, DoubleToString(g_step, 2));
+   y += 26;
+   MakeLabel("TTL_LBL_LOT", xL, y + 3, "Lot / lenh:", clrWhite);
+   MakeEdit(O_EDT_LOT, xE, y, wE, 22, DoubleToString(g_lot, 2));
+   y += 26;
+   MakeButton(O_BTN_LOTM, xL, y, 65, 22, "Lot -", C'70,78,96', clrWhite);
+   MakeButton(O_BTN_LOTP, xL + 70, y, 65, 22, "Lot +", C'70,78,96', clrWhite);
+   MakeButton(O_BTN_SLM,  xL + 140, y, 65, 22, "SL -1", C'70,78,96', clrWhite);
+   MakeButton(O_BTN_SLP,  xL + 210, y, 65, 22, "SL +1", C'70,78,96', clrWhite);
+   y += 28;
+   MakeLabel("TTL_LBL_SL", xL, y + 3, "SL chung:", clrRed);
+   MakeEdit(O_EDT_SL, xE, y, wE, 22, DoubleToString(g_sl, _Digits));
+   y += 26;
+   MakeButton(O_BTN_TP, xL, y, 70, 22, "TP: TAT", C'70,78,96', clrWhite);
+   MakeEdit(O_EDT_TP, xL + 80, y, 200, 22, DoubleToString(g_tp, _Digits));
+   y += 26;
+   MakeLabel("TTL_LBL_MAX", xL, y + 3, "Gioi han lo:", clrWhite);
+   MakeEdit(O_EDT_MAX, xE, y, wE, 22, DoubleToString(g_maxLoss, 0));
+   y += 30;
+   MakeLabel(O_LBL_INFO1, xL, y, "So lenh: -", clrYellow);
+   y += 20;
+   MakeLabel(O_LBL_INFO2, xL, y, "Lo du kien: -", clrYellow);
+   y += 20;
+   MakeLabel(O_LBL_PREV, xL, y, "Gia dat: -", clrWhite, 8);
+   y += 26;
+   MakeButton(O_BTN_CALC,  xL, y, 135, 26, "TINH LAI", C'0,110,180', clrWhite);
+   MakeButton(O_BTN_PLACE, xL + 145, y, 135, 26, "DAT LENH", C'0,150,80', clrWhite);
+   y += 32;
+   MakeButton(O_BTN_CANCEL, xL, y, 135, 24, "HUY LENH CHO", C'150,90,0', clrWhite);
+   MakeButton(O_BTN_CLOSE,  xL + 145, y, 135, 24, "DONG HET", C'150,50,50', clrWhite);
+   y += 30;
+   MakeButton(O_BTN_P1, xL, y, 135, 24, "Preset: 0.1 lot", C'70,78,96', clrWhite);
+   MakeButton(O_BTN_P2, xL + 145, y, 135, 24, "Preset: 0.3 lot", C'70,78,96', clrWhite);
+   y += 30;
+   MakeLabel(O_LBL_STAT, xL, y, g_status, clrYellow, 8);
+   y += 20;
+   MakeLabel(O_LBL_LIVE, xL, y, "Gia: -", clrWhite, 8);
+   y += 18;
+   MakeLabel(O_LBL_OPEN, xL, y, "Dang mo: -", clrWhite, 8);
+}
+
+//+------------------------------------------------------------------+
+//| Dat / huy / dong lenh                                             |
+//+------------------------------------------------------------------+
+int CountOwnOrdersPositions(int &ordCount, int &posCount)
+{
+   ordCount = 0; posCount = 0;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0) continue;
+      if(OrderGetInteger(ORDER_MAGIC) == InpMagic &&
+         OrderGetString(ORDER_SYMBOL) == _Symbol)
+         ordCount++;
+   }
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) == InpMagic &&
+         PositionGetString(POSITION_SYMBOL) == _Symbol)
+         posCount++;
+   }
+   return ordCount + posCount;
+}
+
+void PlaceOrders()
+{
+   RecalcAndRefresh();
+   if(g_calcCount == 0)
+   {
+      g_status = "Khong dat lenh: " + g_status;
+      UpdateCalcLabels();
+      return;
+   }
+   int oc = 0, pc = 0;
+   if(CountOwnOrdersPositions(oc, pc) > 0)
+   {
+      g_status = "Da co lenh cua tool. Huy/Dong het truoc khi dat lai.";
+      UpdateCalcLabels();
+      return;
+   }
+
+   trade.SetExpertMagicNumber(InpMagic);
+   trade.SetDeviationInPoints(10);
+   trade.SetTypeFillingBySymbol(_Symbol);
+
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   double tp  = (g_tpOn && g_tp > 0) ? NormPrice(g_tp) : 0.0;
+   int ok = 0, fail = 0;
+   for(int i = 0; i < g_calcCount; i++)
+   {
+      double price = NormPrice(g_calcPrices[i]);
+      ENUM_ORDER_TYPE type;
+      if(g_dir < 0)
+         type = (price > ask) ? ORDER_TYPE_SELL_LIMIT : ORDER_TYPE_SELL_STOP;
+      else
+         type = (price < bid) ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_BUY_STOP;
+
+      bool sent = trade.OrderOpen(_Symbol, type, NormLot(g_lot), price,
+                                  NormPrice(g_sl), tp, ORDER_TIME_GTC, 0,
+                                  "TuTinhToanLenh");
+      if(sent) ok++; else fail++;
+   }
+   g_status = StringFormat("Da dat: %d lenh, loi: %d lenh.", ok, fail);
+   UpdateCalcLabels();
+   ChartRedraw(0);
+}
+
+void CancelPending()
+{
+   trade.SetExpertMagicNumber(InpMagic);
+   int deleted = 0;
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0) continue;
+      if(OrderGetInteger(ORDER_MAGIC) == InpMagic &&
+         OrderGetString(ORDER_SYMBOL) == _Symbol)
+         if(trade.OrderDelete(ticket)) deleted++;
+   }
+   g_status = StringFormat("Da huy %d lenh cho.", deleted);
+   UpdateCalcLabels();
+}
+
+void CloseAll()
+{
+   trade.SetExpertMagicNumber(InpMagic);
+   int closed = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) == InpMagic &&
+         PositionGetString(POSITION_SYMBOL) == _Symbol)
+         if(trade.PositionClose(ticket)) closed++;
+   }
+   g_status = StringFormat("Da dong %d vi the.", closed);
+   UpdateCalcLabels();
+}
+
+//+------------------------------------------------------------------+
+//| Cap nhat gia / trang thai theo tick                              |
+//+------------------------------------------------------------------+
+void UpdateLiveInfo()
+{
+   double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
+   if(ask <= 0 || bid <= 0) return;
+   double spread = (ask - bid) / _Point;
+   SetLabelText(O_LBL_LIVE, StringFormat("Gia: %s / %s  Spread: %.1f point",
+                                         DoubleToString(bid, _Digits),
+                                         DoubleToString(ask, _Digits), spread));
+   int oc = 0, pc = 0;
+   double profit = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) == InpMagic &&
+         PositionGetString(POSITION_SYMBOL) == _Symbol)
+      {
+         pc++;
+         profit += PositionGetDouble(POSITION_PROFIT);
+      }
+   }
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0) continue;
+      if(OrderGetInteger(ORDER_MAGIC) == InpMagic &&
+         OrderGetString(ORDER_SYMBOL) == _Symbol)
+         oc++;
+   }
+   SetLabelText(O_LBL_OPEN, StringFormat("Dang mo: %d vi the (%s USD)  |  Cho: %d lenh",
+                                         pc, MoneyStr(profit), oc));
+}
+
+//+------------------------------------------------------------------+
+//| Entry points                                                     |
+//+------------------------------------------------------------------+
+int OnInit()
+{
+   trade.SetExpertMagicNumber(InpMagic);
+   CreatePanel();
+   CreateLines();
+   RecalcAndRefresh();
+   return(INIT_SUCCEEDED);
+}
+
+void OnDeinit(const int reason)
+{
+   DeleteAllObjects();
+   ChartRedraw(0);
+}
+
+void OnTick()
+{
+   UpdateLiveInfo();
+}
+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   //--- Keo duong tren chart: cap nhat gia tu duong ve panel
+   if(id == CHARTEVENT_OBJECT_DRAG)
+   {
+      bool changed = false;
+      if(sparam == O_LINE_HIGH) { double p = LinePrice(O_LINE_HIGH); if(p > 0) { g_priceHigh = NormPrice(p); changed = true; } }
+      if(sparam == O_LINE_LOW)  { double p = LinePrice(O_LINE_LOW);  if(p > 0) { g_priceLow  = NormPrice(p); changed = true; } }
+      if(sparam == O_LINE_SL)   { double p = LinePrice(O_LINE_SL);   if(p > 0) { g_sl        = NormPrice(p); changed = true; } }
+      if(sparam == O_LINE_TP)   { double p = LinePrice(O_LINE_TP);   if(p > 0) { g_tp        = NormPrice(p); changed = true; } }
+      if(changed)
+      {
+         if(g_priceLow > g_priceHigh) { double t = g_priceLow; g_priceLow = g_priceHigh; g_priceHigh = t; }
+         Recalc();
+         RefreshEdits();
+         UpdateCalcLabels();
+         ChartRedraw(0);
+      }
+      return;
+   }
+
+   //--- Sua xong o nhap tren panel
+   if(id == CHARTEVENT_OBJECT_ENDEDIT)
+   {
+      if(sparam == O_EDT_HIGH || sparam == O_EDT_LOW || sparam == O_EDT_STEP ||
+         sparam == O_EDT_LOT  || sparam == O_EDT_SL  || sparam == O_EDT_TP ||
+         sparam == O_EDT_MAX)
+      {
+         RecalcAndRefresh();
+      }
+      return;
+   }
+
+   if(id != CHARTEVENT_OBJECT_CLICK) return;
+
+   if(sparam == O_BTN_BUY)
+   {
+      g_dir = 1;
+      RecalcAndRefresh();
+   }
+   else if(sparam == O_BTN_SELL)
+   {
+      g_dir = -1;
+      RecalcAndRefresh();
+   }
+   else if(sparam == O_BTN_CALC)
+   {
+      RecalcAndRefresh();
+   }
+   else if(sparam == O_BTN_PLACE)
+   {
+      PlaceOrders();
+   }
+   else if(sparam == O_BTN_CANCEL)
+   {
+      CancelPending();
+   }
+   else if(sparam == O_BTN_CLOSE)
+   {
+      CloseAll();
+   }
+   else if(sparam == O_BTN_P1)
+   {
+      g_lot = 0.10; g_maxLoss = 1000.0;
+      RecalcAndRefresh();
+   }
+   else if(sparam == O_BTN_P2)
+   {
+      g_lot = 0.30; g_maxLoss = 1000.0;
+      RecalcAndRefresh();
+   }
+   else if(sparam == O_BTN_TP)
+   {
+      g_tpOn = !g_tpOn;
+      if(g_tpOn && g_tp <= 0)
+         g_tp = NormPrice(g_dir < 0 ? g_priceLow - 10.0 : g_priceHigh + 10.0);
+      RecalcAndRefresh();
+   }
+   else if(sparam == O_BTN_LOTM)
+   {
+      g_lot = NormLot(g_lot - 0.01);
+      RecalcAndRefresh();
+   }
+   else if(sparam == O_BTN_LOTP)
+   {
+      g_lot = NormLot(g_lot + 0.01);
+      RecalcAndRefresh();
+   }
+   else if(sparam == O_BTN_SLM)
+   {
+      g_sl = NormPrice(g_sl - 1.0);
+      RecalcAndRefresh();
+   }
+   else if(sparam == O_BTN_SLP)
+   {
+      g_sl = NormPrice(g_sl + 1.0);
+      RecalcAndRefresh();
+   }
+}
+//+------------------------------------------------------------------+
