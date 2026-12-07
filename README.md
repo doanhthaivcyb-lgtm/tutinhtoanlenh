@@ -23,7 +23,7 @@ EA panel trên chart MT5: tự tính số lệnh vừa giới hạn lỗ, rồi 
 | Chốt lời | Nút bật/tắt TP, giá TP (gõ trực tiếp hoặc kéo đường TP xanh) |
 | Nút thao tác | **Tính lại**, **Đặt lệnh**, **Hủy lệnh chờ** (chỉ lệnh của tool), **Đóng hết** (chỉ vị thế của tool), **Xóa vùng/đường** theo đường kéo trên chart |
 | Trạng thái | Giá Bid/Ask và spread hiện tại; số vị thế đang mở và lãi/lỗ của riêng nhóm lệnh này, số lệnh chờ |
-| Bảo vệ | Không đặt nếu tổng lỗ vượt giới hạn, SL sai hướng, TP sai hướng, hoặc đã có lệnh của tool đang chờ/mở (phải Hủy/Đóng hết trước khi đặt lại) |
+| Bảo vệ | Không đặt nếu tổng lỗ vượt giới hạn, SL sai hướng, TP sai hướng. Đặt thêm được khi đã có lệnh của tool; giá nào đã có lệnh chờ của tool ở cùng mức giá và cùng loại lệnh sẽ bị bỏ qua, chỉ đặt các giá mới. Muốn đặt lại đúng giá cũ thì hủy lệnh chờ đó trước. |
 | Tiện ích | Preset nhanh: **0.1 lot / 1000 USD** và **0.3 lot / 1000 USD** |
 
 Đường kéo trên chart: 2 đường đứt nét xanh là 2 đầu vùng giá, đường đỏ là SL, đường xanh lá là TP (chỉ hiện khi bật TP). Kéo đường xong panel tự tính lại.
@@ -46,6 +46,10 @@ Lưu ý: con số trên dùng tick value/size mà MT5 báo cho symbol. Nếu sà
 ## Loại lệnh chờ được đặt
 
 EA tự chọn theo giá hiện tại của từng mức giá: SELL thì trên giá thị trường là Sell Limit, dưới giá thị trường là Sell Stop; BUY thì ngược lại. SL/TP chung được gắn cho từng lệnh chờ. Nếu một mức giá quá gần giá thị trường (dưới mức stops level của sàn), lệnh đó có thể bị sàn từ chối và EA báo số lệnh lỗi trên panel.
+
+## Thay đổi v1.02 — cho phép đặt thêm lệnh
+
+Từ v1.02, bấm **Đặt lệnh** khi đã có lệnh của tool vẫn đặt thêm được. Các giá đã có lệnh chờ của tool ở cùng mức giá và cùng loại lệnh sẽ bị bỏ qua (báo “bỏ qua trùng”) và chỉ các giá mới được đặt. Lưu ý: giới hạn lỗ trong mỗi lần bấm được tính riêng cho đợt đặt đó, không cộng dồn với các lệnh đã đặt trước — tổng lỗ thật nếu tất cả cùng chạm SL có thể vượt giới hạn, nên tự kiểm tra tổng trước khi đặt thêm.
 
 ## Thay đổi v1.01 — sửa lỗi đặt trùng giá
 

@@ -16,12 +16,14 @@
 //| tiep, chan trung gia, ghi log TTL PLACE tung gia va doc lai so    |
 //| muc gia khac nhau sau khi dat. Duong HLINE doc/ghi gia dung       |
 //| modifier 0.                                                        |
+//| v1.02: cho phep dat them khi da co lenh cua tool; chi bo qua      |
+//| gia da co lenh cho cua tool o cung muc gia va cung loai lenh.     |
 //|                                                                    |
 //| CHUA BIEN DICH / CHUA TEST TREN MT5 THAT. Chi test tren DEMO      |
 //| truoc khi dung tien that. Xem README.md.                           |
 //+------------------------------------------------------------------+
 #property copyright "TuTinhToanLenh"
-#property version   "1.01"
+#property version   "1.02"
 #property description "Panel tinh so lenh theo gioi han lo, dat lenh cho tren MT5"
 
 #include <Trade\Trade.mqh>
@@ -571,18 +573,30 @@ void PlaceOrders()
       return;
    }
 
-   int oc = 0, pc = 0;
-   if(CountOwnOrdersPositions(oc, pc) > 0)
+   // Cho phep dat them khi da co lenh cua tool. Chi bo qua cac gia
+   // da co lenh cho cua tool o cung muc gia va cung loai lenh
+   // (tranh dat chong len nhau o cung 1 muc gia).
+   double existP[];
+   int    existT[];
+   ArrayResize(existP, 0);
+   ArrayResize(existT, 0);
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
    {
-      g_status = "Da co lenh cua tool. Huy/Dong het truoc khi dat lai.";
-      UpdateCalcLabels();
-      return;
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0) continue;
+      if(OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+      if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      int n = ArraySize(existP);
+      ArrayResize(existP, n + 1);
+      ArrayResize(existT, n + 1);
+      existP[n] = OrderGetDouble(ORDER_PRICE_OPEN);
+      existT[n] = (int)OrderGetInteger(ORDER_TYPE);
    }
 
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double tp  = (g_tpOn && g_tp > 0) ? NormPrice(g_tp) : 0.0;
-   int ok = 0, fail = 0;
+   int ok = 0, fail = 0, skipped = 0;
 
    // Gui tung lenh bang MqlTradeRequest truc tiep, moi lenh 1 request moi
    // (ZeroMemory truoc moi lan gui), ghi log tung gia de kiem tra sau.
@@ -598,6 +612,16 @@ void PlaceOrders()
          type = (prices[i] > ask) ? ORDER_TYPE_SELL_LIMIT : ORDER_TYPE_SELL_STOP;
       else
          type = (prices[i] < bid) ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_BUY_STOP;
+
+      bool already = false;
+      for(int k = 0; k < ArraySize(existP); k++)
+         if(existT[k] == (int)type && MathAbs(existP[k] - prices[i]) < _Point * 0.5) { already = true; break; }
+      if(already)
+      {
+         skipped++;
+         Print("TTL SKIP duplicate price=", DoubleToString(prices[i], _Digits), " type=", (int)type);
+         continue;
+      }
 
       request.action      = TRADE_ACTION_PENDING;
       request.symbol      = _Symbol;
@@ -622,7 +646,14 @@ void PlaceOrders()
 
       bool sent = OrderSend(request, result);
       if(sent && (result.retcode == TRADE_RETCODE_DONE || result.retcode == TRADE_RETCODE_PLACED))
+      {
          ok++;
+         int n = ArraySize(existP);
+         ArrayResize(existP, n + 1);
+         ArrayResize(existT, n + 1);
+         existP[n] = prices[i];
+         existT[n] = (int)type;
+      }
       else
       {
          fail++;
@@ -653,11 +684,11 @@ void PlaceOrders()
          distinct++;
       }
    }
-   Print("TTL PLACED ok=", ok, " fail=", fail, " distinct_prices=", distinct,
+   Print("TTL PLACED ok=", ok, " fail=", fail, " skipped=", skipped, " distinct_prices=", distinct,
          " min=", DoubleToString(pmin, _Digits), " max=", DoubleToString(pmax, _Digits));
 
-   g_status = StringFormat("Da dat: %d, loi: %d. Gia khac nhau: %d/%d. %s .. %s",
-                           ok, fail, distinct, ok,
+   g_status = StringFormat("Da dat: %d, bo qua trung: %d, loi: %d. Gia khac nhau: %d. %s .. %s",
+                           ok, skipped, fail, distinct,
                            DoubleToString(pmin, _Digits), DoubleToString(pmax, _Digits));
    UpdateCalcLabels();
    ChartRedraw(0);
