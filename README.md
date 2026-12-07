@@ -47,6 +47,12 @@ Lưu ý: con số trên dùng tick value/size mà MT5 báo cho symbol. Nếu sà
 
 EA tự chọn theo giá hiện tại của từng mức giá: SELL thì trên giá thị trường là Sell Limit, dưới giá thị trường là Sell Stop; BUY thì ngược lại. SL/TP chung được gắn cho từng lệnh chờ. Nếu một mức giá quá gần giá thị trường (dưới mức stops level của sàn), lệnh đó có thể bị sàn từ chối và EA báo số lệnh lỗi trên panel.
 
+## Thay đổi v1.01 — sửa lỗi đặt trùng giá
+
+Bản đầu đặt 9 lệnh nhưng cả 9 cùng một mức giá trên MT5 thật. Bản 1.01 đổi `PlaceOrders` sang: tính lại một lần rồi sao chép giá sang mảng cục bộ, chặn đặt nếu các giá tính ra trùng nhau hoặc vùng giá quá hẹp so với bước giá, gửi từng lệnh bằng `MqlTradeRequest` mới hoàn toàn, ghi log `TTL PLACE` cho từng giá và đọc lại số mức giá khác nhau thật sự sau khi đặt (hiện trên panel: “Giá khác nhau: X/9”).
+
+Kiểm tra sau khi cập nhật: xóa/hủy hết lệnh cũ của tool, biên dịch lại, bấm **Tính lại** và xem dòng “Gia dat:” trên panel phải liệt kê các giá khác nhau (ví dụ 3781, 3780, …), rồi mới bấm **Đặt lệnh**. Sau đó mở tab Experts/Nhật ký, copy các dòng `TTL PLACE` và `TTL PLACED` nếu vẫn trùng giá — đó là bằng chứng để sửa tiếp, vì môi trường viết code không có MT5 thật để tái hiện lỗi này.
+
 ## Cảnh báo
 
 - Đây là công cụ đặt lệnh, không phải tín hiệu hay bot tự giao dịch. Nó chỉ đặt đúng những gì hiển thị trên panel.

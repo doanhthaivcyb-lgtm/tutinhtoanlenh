@@ -12,11 +12,16 @@
 //| Vi du: SELL 3781-3771, SL 3787, lot 0.1, gioi han 1000 USD       |
 //| -> 9 lenh: 3781..3773, lo du kien 900 USD. Lot 0.3 -> 4 lenh.    |
 //|                                                                    |
+//| v1.01: PlaceOrders dung mang gia cuc bo + MqlTradeRequest truc    |
+//| tiep, chan trung gia, ghi log TTL PLACE tung gia va doc lai so    |
+//| muc gia khac nhau sau khi dat. Duong HLINE doc/ghi gia dung       |
+//| modifier 0.                                                        |
+//|                                                                    |
 //| CHUA BIEN DICH / CHUA TEST TREN MT5 THAT. Chi test tren DEMO      |
 //| truoc khi dung tien that. Xem README.md.                           |
 //+------------------------------------------------------------------+
 #property copyright "TuTinhToanLenh"
-#property version   "1.00"
+#property version   "1.01"
 #property description "Panel tinh so lenh theo gioi han lo, dat lenh cho tren MT5"
 
 #include <Trade\Trade.mqh>
@@ -229,7 +234,7 @@ bool MakeHLine(const string name, double price, color clr, int style, int width,
 {
    if(ObjectFind(0, name) >= 0)
    {
-      ObjectSetDouble(0, name, OBJPROP_PRICE, NormPrice(price));
+      ObjectSetDouble(0, name, OBJPROP_PRICE, 0, NormPrice(price));
       return true;
    }
    if(!ObjectCreate(0, name, OBJ_HLINE, 0, 0, NormPrice(price))) return false;
@@ -298,13 +303,13 @@ void CreateLines()
 
 void UpdateLines()
 {
-   if(ObjectFind(0, O_LINE_HIGH) >= 0) ObjectSetDouble(0, O_LINE_HIGH, OBJPROP_PRICE, NormPrice(g_priceHigh));
-   if(ObjectFind(0, O_LINE_LOW)  >= 0) ObjectSetDouble(0, O_LINE_LOW,  OBJPROP_PRICE, NormPrice(g_priceLow));
-   if(ObjectFind(0, O_LINE_SL)   >= 0) ObjectSetDouble(0, O_LINE_SL,   OBJPROP_PRICE, NormPrice(g_sl));
+   if(ObjectFind(0, O_LINE_HIGH) >= 0) ObjectSetDouble(0, O_LINE_HIGH, OBJPROP_PRICE, 0, NormPrice(g_priceHigh));
+   if(ObjectFind(0, O_LINE_LOW)  >= 0) ObjectSetDouble(0, O_LINE_LOW,  OBJPROP_PRICE, 0, NormPrice(g_priceLow));
+   if(ObjectFind(0, O_LINE_SL)   >= 0) ObjectSetDouble(0, O_LINE_SL,   OBJPROP_PRICE, 0, NormPrice(g_sl));
    if(g_tpOn && g_tp > 0)
    {
       if(ObjectFind(0, O_LINE_TP) < 0) MakeHLine(O_LINE_TP, g_tp, clrLimeGreen, STYLE_SOLID, 1, "TP");
-      else ObjectSetDouble(0, O_LINE_TP, OBJPROP_PRICE, NormPrice(g_tp));
+      else ObjectSetDouble(0, O_LINE_TP, OBJPROP_PRICE, 0, NormPrice(g_tp));
    }
    else if(ObjectFind(0, O_LINE_TP) >= 0)
       ObjectDelete(0, O_LINE_TP);
@@ -313,7 +318,7 @@ void UpdateLines()
 double LinePrice(const string name)
 {
    if(ObjectFind(0, name) < 0) return 0;
-   return ObjectGetDouble(0, name, OBJPROP_PRICE);
+   return ObjectGetDouble(0, name, OBJPROP_PRICE, 0);
 }
 
 //+------------------------------------------------------------------+
@@ -514,13 +519,58 @@ int CountOwnOrdersPositions(int &ordCount, int &posCount)
 
 void PlaceOrders()
 {
-   RecalcAndRefresh();
+   // Tinh lai 1 lan duy nhat, roi sao chep gia sang mang cuc bo.
+   // Khong dung lai mang toan cuc sau buoc nay, tranh moi thay doi
+   // tu panel/duong keo lam thay doi gia giua luc tinh va luc dat.
+   ReadEdits();
+   Recalc();
+   UpdateCalcLabels();
+   UpdateLines();
+   ChartRedraw(0);
+
    if(g_calcCount == 0)
    {
       g_status = "Khong dat lenh: " + g_status;
       UpdateCalcLabels();
       return;
    }
+
+   double prices[];
+   ArrayResize(prices, g_calcCount);
+   for(int i = 0; i < g_calcCount; i++)
+      prices[i] = NormPrice(g_calcPrices[i]);
+
+   // Chan trung gia: neu 2 gia tinh ra gan nhau hon 0.5 point thi dung lai,
+   // thay vi dat chong len nhau o cung 1 muc gia.
+   for(int i = 0; i < g_calcCount; i++)
+      for(int j = i + 1; j < g_calcCount; j++)
+         if(MathAbs(prices[i] - prices[j]) < _Point * 0.5)
+         {
+            g_status = "Gia tinh ra trung nhau. Kiem tra Buoc gia / vung gia.";
+            Print("TTL DUP PRICE i=", i, " j=", j, " price=", DoubleToString(prices[i], _Digits),
+                  " step=", DoubleToString(g_step, 2),
+                  " high=", DoubleToString(g_priceHigh, _Digits),
+                  " low=", DoubleToString(g_priceLow, _Digits));
+            UpdateCalcLabels();
+            return;
+         }
+
+   double pmin = prices[0], pmax = prices[0];
+   for(int i = 1; i < g_calcCount; i++)
+   {
+      if(prices[i] < pmin) pmin = prices[i];
+      if(prices[i] > pmax) pmax = prices[i];
+   }
+   if(g_calcCount > 1 && (pmax - pmin) < g_step * 0.5)
+   {
+      g_status = "Vung gia tinh ra qua hep so voi Buoc gia. Kiem tra lai.";
+      Print("TTL NARROW RANGE min=", DoubleToString(pmin, _Digits),
+            " max=", DoubleToString(pmax, _Digits),
+            " step=", DoubleToString(g_step, 2));
+      UpdateCalcLabels();
+      return;
+   }
+
    int oc = 0, pc = 0;
    if(CountOwnOrdersPositions(oc, pc) > 0)
    {
@@ -529,29 +579,86 @@ void PlaceOrders()
       return;
    }
 
-   trade.SetExpertMagicNumber(InpMagic);
-   trade.SetDeviationInPoints(10);
-   trade.SetTypeFillingBySymbol(_Symbol);
-
    double ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID);
    double tp  = (g_tpOn && g_tp > 0) ? NormPrice(g_tp) : 0.0;
    int ok = 0, fail = 0;
+
+   // Gui tung lenh bang MqlTradeRequest truc tiep, moi lenh 1 request moi
+   // (ZeroMemory truoc moi lan gui), ghi log tung gia de kiem tra sau.
    for(int i = 0; i < g_calcCount; i++)
    {
-      double price = NormPrice(g_calcPrices[i]);
+      MqlTradeRequest request;
+      MqlTradeResult  result;
+      ZeroMemory(request);
+      ZeroMemory(result);
+
       ENUM_ORDER_TYPE type;
       if(g_dir < 0)
-         type = (price > ask) ? ORDER_TYPE_SELL_LIMIT : ORDER_TYPE_SELL_STOP;
+         type = (prices[i] > ask) ? ORDER_TYPE_SELL_LIMIT : ORDER_TYPE_SELL_STOP;
       else
-         type = (price < bid) ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_BUY_STOP;
+         type = (prices[i] < bid) ? ORDER_TYPE_BUY_LIMIT : ORDER_TYPE_BUY_STOP;
 
-      bool sent = trade.OrderOpen(_Symbol, type, NormLot(g_lot), price,
-                                  NormPrice(g_sl), tp, ORDER_TIME_GTC, 0,
-                                  "TuTinhToanLenh");
-      if(sent) ok++; else fail++;
+      request.action      = TRADE_ACTION_PENDING;
+      request.symbol      = _Symbol;
+      request.volume      = NormLot(g_lot);
+      request.price       = prices[i];
+      request.sl          = NormPrice(g_sl);
+      request.tp          = tp;
+      request.deviation   = 10;
+      request.magic       = InpMagic;
+      request.type        = type;
+      request.type_time   = ORDER_TIME_GTC;
+      request.expiration  = 0;
+      request.comment     = "TuTinhToanLenh";
+      uint filling = (uint)SymbolInfoInteger(_Symbol, SYMBOL_FILLING_MODE);
+      if((filling & SYMBOL_FILLING_FOK) != 0)      request.type_filling = ORDER_FILLING_FOK;
+      else if((filling & SYMBOL_FILLING_IOC) != 0) request.type_filling = ORDER_FILLING_IOC;
+      else                                         request.type_filling = ORDER_FILLING_RETURN;
+
+      Print("TTL PLACE i=", i, " price=", DoubleToString(prices[i], _Digits),
+            " type=", (int)type, " lot=", DoubleToString(request.volume, 2),
+            " sl=", DoubleToString(request.sl, _Digits));
+
+      bool sent = OrderSend(request, result);
+      if(sent && (result.retcode == TRADE_RETCODE_DONE || result.retcode == TRADE_RETCODE_PLACED))
+         ok++;
+      else
+      {
+         fail++;
+         Print("TTL PLACE FAIL i=", i, " price=", DoubleToString(prices[i], _Digits),
+               " retcode=", (int)result.retcode, " comment=", result.comment);
+      }
    }
-   g_status = StringFormat("Da dat: %d lenh, loi: %d lenh.", ok, fail);
+
+   // Doc lai lenh vua dat tu terminal de xac nhan so muc gia khac nhau that su.
+   int distinct = 0;
+   double seen[];
+   ArrayResize(seen, 0);
+   for(int i = OrdersTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = OrderGetTicket(i);
+      if(ticket == 0) continue;
+      if(OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+      if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+      double op = OrderGetDouble(ORDER_PRICE_OPEN);
+      bool dup = false;
+      for(int k = 0; k < ArraySize(seen); k++)
+         if(MathAbs(seen[k] - op) < _Point * 0.5) { dup = true; break; }
+      if(!dup)
+      {
+         int n = ArraySize(seen);
+         ArrayResize(seen, n + 1);
+         seen[n] = op;
+         distinct++;
+      }
+   }
+   Print("TTL PLACED ok=", ok, " fail=", fail, " distinct_prices=", distinct,
+         " min=", DoubleToString(pmin, _Digits), " max=", DoubleToString(pmax, _Digits));
+
+   g_status = StringFormat("Da dat: %d, loi: %d. Gia khac nhau: %d/%d. %s .. %s",
+                           ok, fail, distinct, ok,
+                           DoubleToString(pmin, _Digits), DoubleToString(pmax, _Digits));
    UpdateCalcLabels();
    ChartRedraw(0);
 }
