@@ -18,12 +18,15 @@
 //| modifier 0.                                                        |
 //| v1.02: cho phep dat them khi da co lenh cua tool; chi bo qua      |
 //| gia da co lenh cho cua tool o cung muc gia va cung loai lenh.     |
+//| v1.03: them sua SL/TP cho tat ca lenh da mo (vi the, tuy chon     |
+//| them lenh cho), hien tinh loi/lai neu cham SL/TP moi. 0 = giu    |
+//| nguyen SL/TP cu cua tung lenh.                                    |
 //|                                                                    |
 //| CHUA BIEN DICH / CHUA TEST TREN MT5 THAT. Chi test tren DEMO      |
 //| truoc khi dung tien that. Xem README.md.                           |
 //+------------------------------------------------------------------+
 #property copyright "TuTinhToanLenh"
-#property version   "1.02"
+#property version   "1.03"
 #property description "Panel tinh so lenh theo gioi han lo, dat lenh cho tren MT5"
 
 #include <Trade\Trade.mqh>
@@ -46,6 +49,11 @@ double g_sl        = 3787.0;  // SL chung
 double g_tp        = 0.0;     // TP chung (0 = khong dung TP)
 bool   g_tpOn      = false;   // Bat/tat TP
 double g_maxLoss   = 1000.0;  // Gioi han lo toi da (USD)
+
+//--- Sua SL/TP cho lenh da mo (0 = giu nguyen SL/TP cu cua tung lenh)
+double g_newSL      = 0.0;
+double g_newTP      = 0.0;
+int    g_editScope  = 0;      // 0 = chi vi the dang mo, 1 = vi the + lenh cho
 
 //--- Ket qua tinh toan
 double g_calcPrices[];
@@ -79,6 +87,12 @@ const string O_BTN_CANCEL="TTL_BTN_CANCEL";
 const string O_BTN_CLOSE= "TTL_BTN_CLOSE";
 const string O_BTN_P1   = "TTL_BTN_P1";
 const string O_BTN_P2   = "TTL_BTN_P2";
+const string O_EDT_NEWSL= "TTL_EDT_NEWSL";
+const string O_EDT_NEWTP= "TTL_EDT_NEWTP";
+const string O_BTN_SCOPE= "TTL_BTN_SCOPE";
+const string O_BTN_APPLY= "TTL_BTN_APPLY";
+const string O_LBL_EDIT_SL = "TTL_LBL_EDIT_SL";
+const string O_LBL_EDIT_TP = "TTL_LBL_EDIT_TP";
 const string O_LBL_INFO1= "TTL_LBL_INFO1";
 const string O_LBL_INFO2= "TTL_LBL_INFO2";
 const string O_LBL_PREV = "TTL_LBL_PREV";
@@ -124,7 +138,27 @@ double LossForPrice(double price)
    return MathAbs(g_sl - price) / tickSize * tickValue * g_lot;
 }
 
+// Loi/lai (USD) neu gia cham muc target, voi huong dir (+1 BUY, -1 SELL).
+// Am = lo, duong = lai. Dung cho ca vi the va lenh cho (gia vao = gia mo / gia dat).
+double ProfitAtTarget(double entry, int dir, double volume, double target)
+{
+   double tickSize  = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tickValue = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   if(tickSize <= 0) tickSize = _Point;
+   if(tickValue <= 0)
+   {
+      double contract = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_CONTRACT_SIZE);
+      tickValue = contract * tickSize;
+   }
+   if(tickValue <= 0) tickValue = 1.0;
+   return (target - entry) * dir / tickSize * tickValue * volume;
+}
+
 string MoneyStr(double v) { return StringFormat("%.2f", v); }
+
+// Khai bao truoc vi RecalcAndRefresh goi CalcEditPL duoc dinh nghia o duoi.
+void CalcEditPL();
+void ApplyEditSLTP();
 
 //+------------------------------------------------------------------+
 //| Tao / cap nhat doi tuong chart                                   |
@@ -261,6 +295,8 @@ void ReadEdits()
    double sl  = GetEditDouble(O_EDT_SL, g_sl);
    double tp  = GetEditDouble(O_EDT_TP, g_tp);
    double mx  = GetEditDouble(O_EDT_MAX, g_maxLoss);
+   double nsl = GetEditDouble(O_EDT_NEWSL, g_newSL);
+   double ntp = GetEditDouble(O_EDT_NEWTP, g_newTP);
 
    if(hi > 0) g_priceHigh = NormPrice(hi);
    if(lo > 0) g_priceLow  = NormPrice(lo);
@@ -273,6 +309,8 @@ void ReadEdits()
    if(sl > 0)  g_sl = NormPrice(sl);
    if(tp >= 0) g_tp = NormPrice(tp);
    if(mx > 0)  g_maxLoss = mx;
+   if(nsl >= 0) g_newSL = (nsl > 0 ? NormPrice(nsl) : 0.0);
+   if(ntp >= 0) g_newTP = (ntp > 0 ? NormPrice(ntp) : 0.0);
 }
 
 void RefreshEdits()
@@ -284,9 +322,12 @@ void RefreshEdits()
    SetEditText(O_EDT_SL,   DoubleToString(g_sl, _Digits));
    SetEditText(O_EDT_TP,   DoubleToString(g_tp, _Digits));
    SetEditText(O_EDT_MAX,  DoubleToString(g_maxLoss, 0));
+   SetEditText(O_EDT_NEWSL, DoubleToString(g_newSL, _Digits));
+   SetEditText(O_EDT_NEWTP, DoubleToString(g_newTP, _Digits));
    SetButtonColor(O_BTN_BUY,  g_dir > 0 ? C'0,150,80' : C'90,95,110', clrWhite);
    SetButtonColor(O_BTN_SELL, g_dir < 0 ? C'200,50,50' : C'90,95,110', clrWhite);
    SetLabelText(O_BTN_TP, g_tpOn ? "TP: BAT" : "TP: TAT");
+   SetLabelText(O_BTN_SCOPE, g_editScope == 0 ? "Pham vi: VI THE" : "Pham vi: VI THE + CHO");
 }
 
 //+------------------------------------------------------------------+
@@ -427,6 +468,7 @@ void RecalcAndRefresh()
    Recalc();
    RefreshEdits();
    UpdateCalcLabels();
+   CalcEditPL();
    UpdateLines();
    ChartRedraw(0);
 }
@@ -440,7 +482,7 @@ void CreatePanel()
    int xL = X + 10, xE = X + 110, wE = 180;
    int y = Y + 8;
 
-   MakeRectLabel(O_BG, X, Y, W, 478, InpPanelColor);
+   MakeRectLabel(O_BG, X, Y, W, 625, InpPanelColor);
    MakeLabel(O_TITLE, xL, y, "TINH TOAN LENH - DAT LENH CHO", clrWhite, 10);
    y += 26;
    MakeButton(O_BTN_BUY,  xL, y, 135, 24, "BUY",  C'90,95,110', clrWhite);
@@ -486,7 +528,22 @@ void CreatePanel()
    y += 30;
    MakeButton(O_BTN_P1, xL, y, 135, 24, "Preset: 0.1 lot", C'70,78,96', clrWhite);
    MakeButton(O_BTN_P2, xL + 145, y, 135, 24, "Preset: 0.3 lot", C'70,78,96', clrWhite);
+   y += 26;
+   MakeLabel("TTL_LBL_EDIT", xL, y, "SUA SL/TP LENH DA MO (0 = giu nguyen)", clrWhite, 9);
+   y += 20;
+   MakeLabel("TTL_LBL_NEWSL", xL, y + 3, "SL moi:", clrRed);
+   MakeEdit(O_EDT_NEWSL, xE, y, wE, 22, "0.00");
+   y += 26;
+   MakeLabel("TTL_LBL_NEWTP", xL, y + 3, "TP moi:", clrLimeGreen);
+   MakeEdit(O_EDT_NEWTP, xE, y, wE, 22, "0.00");
+   y += 26;
+   MakeButton(O_BTN_SCOPE, xL, y, 135, 24, "Pham vi: VI THE", C'70,78,96', clrWhite);
+   MakeButton(O_BTN_APPLY, xL + 145, y, 135, 24, "AP DUNG SL/TP", C'0,110,180', clrWhite);
    y += 30;
+   MakeLabel(O_LBL_EDIT_SL, xL, y, "Neu cham SL: -", clrYellow, 8);
+   y += 20;
+   MakeLabel(O_LBL_EDIT_TP, xL, y, "Neu cham TP: -", clrYellow, 8);
+   y += 26;
    MakeLabel(O_LBL_STAT, xL, y, g_status, clrYellow, 8);
    y += 20;
    MakeLabel(O_LBL_LIVE, xL, y, "Gia: -", clrWhite, 8);
@@ -727,6 +784,184 @@ void CloseAll()
 }
 
 //+------------------------------------------------------------------+
+//| Tinh loi/lai neu cham SL/TP moi cho lenh da mo                   |
+//| SL/TP moi = 0 thi dung SL/TP cu cua tung lenh. Chi tinh lenh     |
+//| co SL/TP hop huong. Lenh cho: tinh nhu gia dinh khop o gia dat    |
+//| roi moi cham SL/TP.                                              |
+//+------------------------------------------------------------------+
+void CalcEditPL()
+{
+   double nsl = GetEditDouble(O_EDT_NEWSL, g_newSL);
+   double ntp = GetEditDouble(O_EDT_NEWTP, g_newTP);
+   if(nsl >= 0) g_newSL = (nsl > 0 ? NormPrice(nsl) : 0.0);
+   if(ntp >= 0) g_newTP = (ntp > 0 ? NormPrice(ntp) : 0.0);
+
+   double sumSL = 0, sumTP = 0;
+   int cntSL = 0, cntTP = 0, skip = 0;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      int dir = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
+      double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+      double vol   = PositionGetDouble(POSITION_VOLUME);
+      double effSL = (g_newSL > 0 ? g_newSL : PositionGetDouble(POSITION_SL));
+      double effTP = (g_newTP > 0 ? g_newTP : PositionGetDouble(POSITION_TP));
+      bool bad = false;
+      if(effSL > 0)
+      {
+         if((dir > 0 && effSL < entry) || (dir < 0 && effSL > entry))
+         { sumSL += ProfitAtTarget(entry, dir, vol, effSL); cntSL++; }
+         else bad = true;
+      }
+      if(effTP > 0)
+      {
+         if((dir > 0 && effTP > entry) || (dir < 0 && effTP < entry))
+         { sumTP += ProfitAtTarget(entry, dir, vol, effTP); cntTP++; }
+         else bad = true;
+      }
+      if(bad) skip++;
+   }
+
+   if(g_editScope == 1)
+   {
+      for(int i = OrdersTotal() - 1; i >= 0; i--)
+      {
+         ulong ticket = OrderGetTicket(i);
+         if(ticket == 0) continue;
+         if(OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+         if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+         long otype = OrderGetInteger(ORDER_TYPE);
+         int dir = (otype == ORDER_TYPE_BUY_LIMIT || otype == ORDER_TYPE_BUY_STOP ||
+                    otype == ORDER_TYPE_BUY) ? 1 : -1;
+         double entry = OrderGetDouble(ORDER_PRICE_OPEN);
+         double vol   = OrderGetDouble(ORDER_VOLUME_CURRENT);
+         double effSL = (g_newSL > 0 ? g_newSL : OrderGetDouble(ORDER_SL));
+         double effTP = (g_newTP > 0 ? g_newTP : OrderGetDouble(ORDER_TP));
+         bool bad = false;
+         if(effSL > 0)
+         {
+            if((dir > 0 && effSL < entry) || (dir < 0 && effSL > entry))
+            { sumSL += ProfitAtTarget(entry, dir, vol, effSL); cntSL++; }
+            else bad = true;
+         }
+         if(effTP > 0)
+         {
+            if((dir > 0 && effTP > entry) || (dir < 0 && effTP < entry))
+            { sumTP += ProfitAtTarget(entry, dir, vol, effTP); cntTP++; }
+            else bad = true;
+         }
+         if(bad) skip++;
+      }
+   }
+
+   string skipTxt = (skip > 0) ? StringFormat(" | bo qua %d", skip) : "";
+   if(cntSL > 0)
+      SetLabelText(O_LBL_EDIT_SL, StringFormat("Neu cham SL: %s USD (%d lenh%s)",
+                                              MoneyStr(sumSL), cntSL, skipTxt));
+   else
+      SetLabelText(O_LBL_EDIT_SL, StringFormat("Neu cham SL: -%s", skipTxt));
+   if(cntTP > 0)
+      SetLabelText(O_LBL_EDIT_TP, StringFormat("Neu cham TP: %s USD (%d lenh%s)",
+                                              MoneyStr(sumTP), cntTP, skipTxt));
+   else
+      SetLabelText(O_LBL_EDIT_TP, StringFormat("Neu cham TP: -%s", skipTxt));
+}
+
+//+------------------------------------------------------------------+
+//| Ap dung SL/TP moi cho tat ca lenh da mo trong pham vi            |
+//| 0 = giu nguyen phia do. Lenh co SL/TP moi sai huong thi bo qua.   |
+//+------------------------------------------------------------------+
+void ApplyEditSLTP()
+{
+   ReadEdits();
+   CalcEditPL();
+   if(g_newSL <= 0 && g_newTP <= 0)
+   {
+      g_status = "Nhap SL moi hoac TP moi (0 = giu nguyen).";
+      UpdateCalcLabels();
+      return;
+   }
+
+   trade.SetExpertMagicNumber(InpMagic);
+   trade.SetDeviationInPoints(10);
+   int ok = 0, fail = 0, skip = 0;
+
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+   {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0) continue;
+      if(PositionGetInteger(POSITION_MAGIC) != InpMagic) continue;
+      if(PositionGetString(POSITION_SYMBOL) != _Symbol) continue;
+      int dir = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
+      double entry = PositionGetDouble(POSITION_PRICE_OPEN);
+      double newSL = (g_newSL > 0 ? g_newSL : PositionGetDouble(POSITION_SL));
+      double newTP = (g_newTP > 0 ? g_newTP : PositionGetDouble(POSITION_TP));
+      bool bad = false;
+      if(g_newSL > 0 && !((dir > 0 && newSL < entry) || (dir < 0 && newSL > entry))) bad = true;
+      if(g_newTP > 0 && !((dir > 0 && newTP > entry) || (dir < 0 && newTP < entry))) bad = true;
+      if(bad)
+      {
+         skip++;
+         Print("TTL EDIT SKIP vi the ", (long)ticket, " entry=", DoubleToString(entry, _Digits),
+               " newSL=", DoubleToString(newSL, _Digits), " newTP=", DoubleToString(newTP, _Digits));
+         continue;
+      }
+      if(trade.PositionModify(ticket, NormPrice(newSL), NormPrice(newTP))) ok++;
+      else
+      {
+         fail++;
+         Print("TTL EDIT FAIL vi the ", (long)ticket, " retcode=", (int)trade.ResultRetcode());
+      }
+   }
+
+   if(g_editScope == 1)
+   {
+      for(int i = OrdersTotal() - 1; i >= 0; i--)
+      {
+         ulong ticket = OrderGetTicket(i);
+         if(ticket == 0) continue;
+         if(OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
+         if(OrderGetString(ORDER_SYMBOL) != _Symbol) continue;
+         long otype = OrderGetInteger(ORDER_TYPE);
+         int dir = (otype == ORDER_TYPE_BUY_LIMIT || otype == ORDER_TYPE_BUY_STOP ||
+                    otype == ORDER_TYPE_BUY) ? 1 : -1;
+         double entry = OrderGetDouble(ORDER_PRICE_OPEN);
+         double newSL = (g_newSL > 0 ? g_newSL : OrderGetDouble(ORDER_SL));
+         double newTP = (g_newTP > 0 ? g_newTP : OrderGetDouble(ORDER_TP));
+         bool bad = false;
+         if(g_newSL > 0 && !((dir > 0 && newSL < entry) || (dir < 0 && newSL > entry))) bad = true;
+         if(g_newTP > 0 && !((dir > 0 && newTP > entry) || (dir < 0 && newTP < entry))) bad = true;
+         if(bad)
+         {
+            skip++;
+            Print("TTL EDIT SKIP lenh cho ", (long)ticket, " entry=", DoubleToString(entry, _Digits),
+                  " newSL=", DoubleToString(newSL, _Digits), " newTP=", DoubleToString(newTP, _Digits));
+            continue;
+         }
+         ENUM_ORDER_TYPE_TIME tt = (ENUM_ORDER_TYPE_TIME)OrderGetInteger(ORDER_TYPE_TIME);
+         datetime exp = (datetime)OrderGetInteger(ORDER_TIME_EXPIRATION);
+         if(trade.OrderModify(ticket, NormPrice(entry), NormPrice(newSL), NormPrice(newTP), tt, exp)) ok++;
+         else
+         {
+            fail++;
+            Print("TTL EDIT FAIL lenh cho ", (long)ticket, " retcode=", (int)trade.ResultRetcode());
+         }
+      }
+   }
+
+   Print("TTL EDITED ok=", ok, " skip=", skip, " fail=", fail,
+         " newSL=", DoubleToString(g_newSL, _Digits), " newTP=", DoubleToString(g_newTP, _Digits));
+   g_status = StringFormat("Da sua SL/TP: %d lenh, bo qua: %d, loi: %d.", ok, skip, fail);
+   UpdateCalcLabels();
+   CalcEditPL();
+   ChartRedraw(0);
+}
+
+//+------------------------------------------------------------------+
 //| Cap nhat gia / trang thai theo tick                              |
 //+------------------------------------------------------------------+
 void UpdateLiveInfo()
@@ -761,6 +996,7 @@ void UpdateLiveInfo()
    }
    SetLabelText(O_LBL_OPEN, StringFormat("Dang mo: %d vi the (%s USD)  |  Cho: %d lenh",
                                          pc, MoneyStr(profit), oc));
+   CalcEditPL();
 }
 
 //+------------------------------------------------------------------+
@@ -812,7 +1048,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    {
       if(sparam == O_EDT_HIGH || sparam == O_EDT_LOW || sparam == O_EDT_STEP ||
          sparam == O_EDT_LOT  || sparam == O_EDT_SL  || sparam == O_EDT_TP ||
-         sparam == O_EDT_MAX)
+         sparam == O_EDT_MAX  || sparam == O_EDT_NEWSL || sparam == O_EDT_NEWTP)
       {
          RecalcAndRefresh();
       }
@@ -846,6 +1082,17 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    else if(sparam == O_BTN_CLOSE)
    {
       CloseAll();
+   }
+   else if(sparam == O_BTN_SCOPE)
+   {
+      g_editScope = 1 - g_editScope;
+      RefreshEdits();
+      CalcEditPL();
+      ChartRedraw(0);
+   }
+   else if(sparam == O_BTN_APPLY)
+   {
+      ApplyEditSLTP();
    }
    else if(sparam == O_BTN_P1)
    {

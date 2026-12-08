@@ -22,6 +22,7 @@ EA panel trên chart MT5: tự tính số lệnh vừa giới hạn lỗ, rồi 
 | Tự tính | Số lệnh tối đa, tổng lot, lỗ dự kiến nếu chạm SL, giá trung bình, danh sách các giá sẽ đặt, giá nào bị loại vì vượt giới hạn lỗ |
 | Chốt lời | Nút bật/tắt TP, giá TP (gõ trực tiếp hoặc kéo đường TP xanh) |
 | Nút thao tác | **Tính lại**, **Đặt lệnh**, **Hủy lệnh chờ** (chỉ lệnh của tool), **Đóng hết** (chỉ vị thế của tool), **Xóa vùng/đường** theo đường kéo trên chart |
+| Sửa SL/TP lệnh đã mở | Ô **SL mới** và **TP mới** (nhập `0` = giữ nguyên phía đó), nút chọn phạm vi **Vị thế / Vị thế + Lệnh chờ**, nút **Áp dụng SL/TP**, và 2 dòng tính **Nếu chạm SL / Nếu chạm TP** cho các lệnh trong phạm vi |
 | Trạng thái | Giá Bid/Ask và spread hiện tại; số vị thế đang mở và lãi/lỗ của riêng nhóm lệnh này, số lệnh chờ |
 | Bảo vệ | Không đặt nếu tổng lỗ vượt giới hạn, SL sai hướng, TP sai hướng. Đặt thêm được khi đã có lệnh của tool; giá nào đã có lệnh chờ của tool ở cùng mức giá và cùng loại lệnh sẽ bị bỏ qua, chỉ đặt các giá mới. Muốn đặt lại đúng giá cũ thì hủy lệnh chờ đó trước. |
 | Tiện ích | Preset nhanh: **0.1 lot / 1000 USD** và **0.3 lot / 1000 USD** |
@@ -46,6 +47,16 @@ Lưu ý: con số trên dùng tick value/size mà MT5 báo cho symbol. Nếu sà
 ## Loại lệnh chờ được đặt
 
 EA tự chọn theo giá hiện tại của từng mức giá: SELL thì trên giá thị trường là Sell Limit, dưới giá thị trường là Sell Stop; BUY thì ngược lại. SL/TP chung được gắn cho từng lệnh chờ. Nếu một mức giá quá gần giá thị trường (dưới mức stops level của sàn), lệnh đó có thể bị sàn từ chối và EA báo số lệnh lỗi trên panel.
+
+## Thay đổi v1.03 — sửa SL/TP cho lệnh đã mở + tính lời/lãi nếu chạm SL/TP
+
+Mục mới ở cuối panel, chỉ áp dụng cho lệnh mang Magic của tool trên đúng symbol đang mở chart:
+
+- Nhập **SL mới** và/hoặc **TP mới**. Nhập `0` ở một phía nghĩa là giữ nguyên SL/TP cũ của từng lệnh ở phía đó; phải nhập ít nhất một phía khác 0 mới áp dụng được.
+- Nút phạm vi chuyển giữa **Vị thế** (mặc định, chỉ các vị thế đang mở) và **Vị thế + Lệnh chờ**.
+- Bấm **Áp dụng SL/TP**: cùng một mức SL/TP mới được ghi vào mọi lệnh trong phạm vi. Lệnh nào có SL/TP mới sai hướng so với giá vào của nó (ví dụ một mức SL chung không thể vừa đúng cho cả BUY lẫn SELL) sẽ bị bỏ qua và báo số lượng bỏ qua/lỗi trên panel, không sửa nửa vời lệnh đó.
+- Hai dòng **Nếu chạm SL / Nếu chạm TP** tính tổng lời/lãi nếu tất cả lệnh hợp lệ trong phạm vi cùng chạm mức đó, dùng SL/TP mới nếu đã nhập, không thì dùng SL/TP hiện tại của từng lệnh. Với lệnh chờ, con số là giả định: lệnh khớp đúng giá đặt rồi mới chạm SL/TP. Lệnh bị bỏ qua vì sai hướng không tính vào tổng.
+- Đổi SL/TP mới trên panel chỉ thay đổi con số tính toán; SL/TP thật của lệnh chỉ đổi khi bấm **Áp dụng SL/TP**.
 
 ## Thay đổi v1.02 — cho phép đặt thêm lệnh
 
